@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from "react";
 import CameraCapture from "./CameraCapture";
+import { apiUpdateProfile } from "../api";
 
+const GENDER_OPTIONS = ["Male", "Female", "Non-binary", "Other", "Prefer not to say"];
 const SKIN_TYPES = ["Dry", "Oily", "Combination", "Sensitive"];
 const HAIR_TYPES = ["Straight", "Wavy", "Curly", "Coily"];
 const WATER_OPTIONS = ["Less than 1L", "1–2L", "3L+"];
@@ -25,6 +27,7 @@ export default function ProfilePage({ userData, onClose, onSave, onLogout }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState({ ...userData });
   const [saved, setSaved] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const [cameraOpen, setCameraOpen] = useState(false);
   const [activeSection, setActiveSection] = useState("profile");
   const fileInputRef = useRef(null);
@@ -44,11 +47,34 @@ export default function ProfilePage({ userData, onClose, onSave, onLogout }) {
     }));
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
+    setSaveError("");
+    if (editing && !draft.gender) {
+      setSaveError("Please select your gender.");
+      return;
+    }
+    try {
+      const waterMap = { "Less than 1L": 0.5, "1–2L": 1.5, "3L+": 3.5 };
+      const sleepMap = { "4–5 Hours": 4.5, "6–7 Hours": 6.5, "8+ Hours": 8.5 };
+      const genderMap = { "Male": "male", "Female": "female", "Non-binary": "non-binary", "Other": "other", "Prefer not to say": "prefer_not_to_say" };
+      await apiUpdateProfile({
+        gender: genderMap[draft.gender] || null,
+        skin_type: draft.skinType ? draft.skinType.toLowerCase() : null,
+        hair_type: draft.hairType ? draft.hairType.toLowerCase() : null,
+        skin_concerns: draft.skinConcerns,
+        hair_concerns: draft.hairConcerns,
+        water_intake_liters: waterMap[draft.waterIntake] || null,
+        sleep_hours: sleepMap[draft.sleep] || null,
+        goals: draft.goals || [],
+        profile_photo: draft.profilePhoto || null,
+      });
+    } catch (err) {
+      setSaveError(err.message || "Failed to save. Changes saved locally.");
+    }
     onSave(draft);
     setSaved(true);
     setEditing(false);
-    setTimeout(() => setSaved(false), 2500);
+    setTimeout(() => { setSaved(false); setSaveError(""); }, 2500);
   };
 
   const handlePhotoSelect = (e) => {
@@ -63,7 +89,7 @@ export default function ProfilePage({ userData, onClose, onSave, onLogout }) {
   };
 
   const completionFields = [
-    draft.username, draft.skinType, draft.hairType,
+    draft.username, draft.gender, draft.skinType, draft.hairType,
     draft.waterIntake, draft.sleep,
     draft.skinConcerns?.length > 0,
     draft.hairConcerns?.length > 0,
@@ -701,9 +727,10 @@ export default function ProfilePage({ userData, onClose, onSave, onLogout }) {
 
           <div className="pp-body">
             <div className="pp-action-bar">
+              {saveError && <span style={{ color: "#9a4040", fontSize: "0.85rem", alignSelf: "center", marginRight: "auto", fontStyle: "italic" }}>{saveError}</span>}
               {editing ? (
                 <>
-                  <button className="pp-btn-cancel" onClick={() => { setDraft({ ...userData }); setEditing(false); }}>
+                  <button className="pp-btn-cancel" onClick={() => { setDraft({ ...userData }); setEditing(false); setSaveError(""); }}>
                     Cancel
                   </button>
                   <button className="pp-btn-save" onClick={handleSave}>Save Changes</button>
@@ -798,6 +825,17 @@ export default function ProfilePage({ userData, onClose, onSave, onLogout }) {
                       ? <input className="pp-input" type="email" value={draft.email} onChange={e => setDraft({ ...draft, email: e.target.value })} placeholder="Enter email" />
                       : <span className={`pp-value${!draft.email ? " empty" : ""}`}>{draft.email || "Not set"}</span>
                     }
+                  </div>
+                  <div className="pp-field">
+                    <span className="pp-label">Gender</span>
+                    {editing ? (
+                      <select className="pp-select" value={draft.gender} onChange={e => setDraft({ ...draft, gender: e.target.value })}>
+                        <option value="">Select gender</option>
+                        {GENDER_OPTIONS.map(t => <option key={t}>{t}</option>)}
+                      </select>
+                    ) : (
+                      <span className={`pp-value${!draft.gender ? " empty" : ""}`}>{draft.gender || "Not specified"}</span>
+                    )}
                   </div>
                 </div>
 

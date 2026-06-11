@@ -2,9 +2,11 @@ import React, { useRef, useState, useEffect } from "react";
 
 export default function CameraCapture({ isOpen, onClose, onCapture, title = "Take Photo" }) {
   const [cameraError, setCameraError] = useState(null);
+  const [showPermissionPopup, setShowPermissionPopup] = useState(false);
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const streamRef = useRef(null);
+  const startCameraRef = useRef(null);
 
   const stopCamera = () => {
     if (streamRef.current) {
@@ -15,6 +17,7 @@ export default function CameraCapture({ isOpen, onClose, onCapture, title = "Tak
       videoRef.current.srcObject = null;
     }
     setCameraError(null);
+    setShowPermissionPopup(false);
     onClose();
   };
 
@@ -50,7 +53,46 @@ export default function CameraCapture({ isOpen, onClose, onCapture, title = "Tak
       }
     };
 
-    startCamera();
+    // Store startCamera in ref so the popup button can call it
+    startCameraRef.current = startCamera;
+
+    const checkPermissionAndStart = async () => {
+      // Check app-level preference first
+      const appStatus = localStorage.getItem("auracare_camera_status");
+
+      if (appStatus === "denied") {
+        setCameraError("Camera access declined previously. Please use Upload instead.");
+        return;
+      }
+
+      if (appStatus === "granted") {
+        // User previously accepted — go straight to camera (browser remembers its own permission)
+        startCamera();
+        return;
+      }
+
+      // No app-level choice yet — check browser permission state
+      try {
+        const perm = await navigator.permissions.query({ name: 'camera' });
+        if (perm.state === 'granted') {
+          // Browser already granted — skip our popup
+          localStorage.setItem("auracare_camera_status", "granted");
+          startCamera();
+        } else if (perm.state === 'denied') {
+          // Browser denied
+          localStorage.setItem("auracare_camera_status", "denied");
+          setCameraError("Camera access is blocked by your browser.");
+        } else {
+          // Browser is in 'prompt' state — show our custom popup first
+          setShowPermissionPopup(true);
+        }
+      } catch (e) {
+        // Permissions API not supported — show our custom popup
+        setShowPermissionPopup(true);
+      }
+    };
+
+    checkPermissionAndStart();
 
     return () => {
       mounted = false;
@@ -217,7 +259,84 @@ export default function CameraCapture({ isOpen, onClose, onCapture, title = "Tak
           }
         }
       `}</style>
-      <div className="cam-overlay" onClick={stopCamera}>
+
+      {showPermissionPopup && (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 10001, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(30,22,19,0.4)', backdropFilter: 'blur(8px)' }} onClick={stopCamera}>
+          <div style={{ 
+            maxWidth: '420px', width: '100%',
+            textAlign: 'center', 
+            padding: '48px 40px', 
+            background: '#fcfaf7', 
+            borderRadius: '24px', 
+            boxShadow: '0 20px 60px rgba(61,53,50,0.15)',
+            border: '1px solid #e8e3df',
+            animation: 'cam-panel-in 0.5s cubic-bezier(0.16,1,0.3,1) both'
+          }} onClick={e => e.stopPropagation()}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px', marginBottom: '24px' }}>
+              <img
+                src="/logo.png"
+                alt="AuraCare"
+                style={{
+                  width: "52px",
+                  height: "52px",
+                  objectFit: "contain",
+                  mixBlendMode: "multiply",
+                  display: "block"
+                }}
+              />
+              <span style={{ fontSize: '2.8rem', cursor: 'default', lineHeight: 1, fontFamily: "'Italiana', serif", color: '#3d3532' }}>
+                auracare
+              </span>
+            </div>
+            <h2 style={{ fontFamily: "'Playfair Display', serif", fontSize: '1.6rem', color: '#3d3532', marginBottom: '12px', fontWeight: 400, letterSpacing: '0.5px' }}>
+              Precision Vision
+            </h2>
+            <p style={{ color: '#726861', fontSize: '0.95rem', lineHeight: 1.6, marginBottom: '40px', fontWeight: 300, fontFamily: "'Playfair Display', serif" }}>
+              AuraCare uses your camera for hyper-personalized diagnostic analysis—including skin texture mapping and hair strand health. Your browser will ask you to confirm.
+            </p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <button 
+                onClick={() => {
+                  localStorage.setItem("auracare_camera_status", "granted");
+                  setShowPermissionPopup(false);
+                  if (startCameraRef.current) startCameraRef.current();
+                }}
+                style={{ 
+                  background: '#3d3532', color: '#fcfaf7', border: 'none', 
+                  padding: '14px 28px', fontSize: '1rem', borderRadius: '40px', 
+                  cursor: 'pointer', fontFamily: "'Playfair Display', serif", letterSpacing: '0.5px',
+                  transition: 'background 0.3s ease'
+                }}
+                onMouseOver={(e) => e.currentTarget.style.background = '#4b3d36'}
+                onMouseOut={(e) => e.currentTarget.style.background = '#3d3532'}
+              >
+                Enable Camera Access
+              </button>
+              <button 
+                onClick={() => {
+                  localStorage.setItem("auracare_camera_status", "denied");
+                  setShowPermissionPopup(false);
+                  setCameraError("Camera access declined. Please use Upload instead.");
+                }}
+                style={{ 
+                  background: 'transparent', color: '#726861', border: '1px solid transparent', 
+                  padding: '14px 28px', fontSize: '0.9rem', borderRadius: '40px', 
+                  cursor: 'pointer', fontFamily: "'Playfair Display', serif", letterSpacing: '0.5px',
+                  textDecoration: 'underline', textUnderlineOffset: '4px',
+                  transition: 'color 0.3s ease'
+                }}
+                onMouseOver={(e) => e.currentTarget.style.color = '#3d3532'}
+                onMouseOut={(e) => e.currentTarget.style.color = '#726861'}
+              >
+                Not Now
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!showPermissionPopup && (
+        <div className="cam-overlay" onClick={stopCamera}>
         <div className="cam-panel" onClick={e => e.stopPropagation()}>
           <div className="cam-topbar">
             <span className="cam-title">{title}</span>
@@ -241,8 +360,9 @@ export default function CameraCapture({ isOpen, onClose, onCapture, title = "Tak
               </button>
             </div>
           )}
+          </div>
         </div>
-      </div>
+      )}
     </>
   );
 }

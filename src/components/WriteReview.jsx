@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { apiSubmitReview } from "../api";
 
 const tagOptions = ["Skincare", "Haircare", "Wellness"];
 
@@ -18,8 +19,11 @@ export default function WriteReview({ userData, onSubmit, onClose }) {
     setError("");
     setSubmitting(true);
 
-    // Simulate backend call — swap this fetch for your real endpoint
-    await new Promise(res => setTimeout(res, 900));
+    try {
+      await apiSubmitReview(rating, text.trim());
+    } catch {
+      // Still show the review locally even if backend call fails
+    }
 
     const review = {
       name: userData.username || "Anonymous",

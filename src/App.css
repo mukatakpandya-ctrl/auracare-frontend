@@ -85,7 +85,7 @@ body {
   display: flex;
   align-items: baseline;
   font-family: var(--italiana);
-  font-size: clamp(3.5rem, 10vw, 7rem);
+  font-size: clamp(4.5rem, 12vw, 8.5rem);
   font-weight: 400;
   color: #1A1A1A;
   letter-spacing: 2px;
@@ -169,7 +169,7 @@ body {
 /* Nav bar */
 .nav-italiana-logo {
   font-family: var(--italiana);
-  font-size: 2.8rem;
+  font-size: 3.6rem;
   font-weight: 400;
   color: var(--espresso);
   letter-spacing: 2px;
@@ -180,7 +180,7 @@ body {
 /* Footer */
 .footer-italiana-logo {
   font-family: var(--italiana);
-  font-size: 2.2rem;
+  font-size: 3.0rem;
   font-weight: 400;
   color: var(--espresso);
   letter-spacing: 1.5px;
@@ -720,7 +720,7 @@ body {
 
 .auth-brand-mark {
   font-family: var(--italiana);
-  font-size: 3.4rem;
+  font-size: 4.4rem;
   font-weight: 400;
   color: var(--espresso);
   letter-spacing: 3px;

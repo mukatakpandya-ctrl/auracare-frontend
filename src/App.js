@@ -1,12 +1,18 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import "./App.css";
 import Dashboard from "./Dashboard";
 import ProfilePage from "./components/ProfilePage";
 import WriteReview from "./components/WriteReview";
 import CameraCapture from "./components/CameraCapture";
+import {
+  apiRegister, apiLogin, apiGetMe,
+  apiCreateProfile, apiGetProfile,
+  apiGetReviews,
+  getToken, clearToken,
+} from "./api";
 
 
-const initialReviews = [
+const fallbackReviews = [
   {
     name: "Priya Sharma",
     handle: "@priyaskincare",
@@ -70,30 +76,7 @@ function getAvatarColor(name) {
 }
 
 // ── localStorage helpers ───────────────────────────────────────────────────
-const STORAGE_KEY = "auracare_session";
 const VIEW_KEY = "auracare_view";
-
-function loadSession() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
-}
-
-function saveSession(loggedIn, userData) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ loggedIn, userData }));
-  } catch {}
-}
-
-function clearSession() {
-  try {
-    localStorage.removeItem(STORAGE_KEY);
-  } catch {}
-}
 
 function loadView() {
   try {
@@ -106,13 +89,13 @@ function loadView() {
 function saveView(view) {
   try {
     localStorage.setItem(VIEW_KEY, view);
-  } catch {}
+  } catch { }
 }
 
 function clearView() {
   try {
     localStorage.removeItem(VIEW_KEY);
-  } catch {}
+  } catch { }
 }
 
 // ── Default empty user data ──────────────────────────────────────────────
@@ -120,6 +103,7 @@ const EMPTY_USER = {
   username: "",
   email: "",
   password: "",
+  gender: "",
   skinType: "",
   hairType: "",
   waterIntake: "",
@@ -139,27 +123,95 @@ function App() {
   const [writeReviewOpen, setWriteReviewOpen] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [newReviewKey, setNewReviewKey] = useState(null);
+  const [authError, setAuthError] = useState("");
+  const [authLoading, setAuthLoading] = useState(false);
 
-  const session = loadSession();
-  const [loggedIn, setLoggedIn] = useState(session?.loggedIn || false);
-  const [userData, setUserData] = useState(session?.userData || { ...EMPTY_USER });
-  const [reviews, setReviews] = useState(initialReviews);
+  const [loggedIn, setLoggedIn] = useState(false);
+  const [userData, setUserData] = useState({ ...EMPTY_USER });
+  const [reviews, setReviews] = useState(fallbackReviews);
+  // Store password locally during register→survey flow
+  const [pendingPassword, setPendingPassword] = useState("");
 
   const authBoxRef = useRef(null);
   const surveyPhotoInputRef = useRef(null);
   const surveyCameraInputRef = useRef(null);
+
+  // ── Map backend user to frontend userData shape ──
+  const mapBackendUser = useCallback((user, profile) => {
+    const revGenderMap = { "male": "Male", "female": "Female", "non-binary": "Non-binary", "other": "Other", "prefer_not_to_say": "Prefer not to say" };
+    return {
+      username: user?.name || "",
+      email: user?.email || "",
+      gender: profile?.gender ? revGenderMap[profile.gender] || "" : "",
+      skinType: profile?.skin_type ? profile.skin_type.charAt(0).toUpperCase() + profile.skin_type.slice(1) : "",
+      hairType: profile?.hair_type ? profile.hair_type.charAt(0).toUpperCase() + profile.hair_type.slice(1) : "",
+      waterIntake: profile?.water_intake_liters != null ? (profile.water_intake_liters < 1 ? "Less than 1L" : profile.water_intake_liters <= 2 ? "1–2L" : "3L+") : "",
+      sleep: profile?.sleep_hours != null ? (profile.sleep_hours <= 5 ? "4–5 Hours" : profile.sleep_hours <= 7 ? "6–7 Hours" : "8+ Hours") : "",
+      skinConcerns: profile?.skin_concerns || [],
+      hairConcerns: profile?.hair_concerns || [],
+      goals: profile?.goals || [],
+      profilePhoto: profile?.profile_photo || null,
+      locationCity: profile?.location_city || "",
+      habitScore: profile?.habit_score || 0,
+      lastSkinAnalysis: profile?.last_skin_analysis || null,
+      lastHairAnalysis: profile?.last_hair_analysis || null,
+    };
+  }, []);
+
+  // ── Load reviews from backend ──
+  const loadReviews = useCallback(async () => {
+    try {
+      const backendReviews = await apiGetReviews(20);
+      if (backendReviews && backendReviews.length > 0) {
+        const mapped = backendReviews.map(r => ({
+          name: r.user_name || "Anonymous",
+          handle: `@${(r.user_name || "user").toLowerCase().replace(/\s+/g, "")}`,
+          rating: r.rating,
+          text: r.comment || "",
+          tag: "Wellness",
+          img: r.profile_photo || null,
+          _id: r.id,
+        }));
+        setReviews([...mapped, ...fallbackReviews]);
+      }
+    } catch {
+      // Silently fall back to hardcoded reviews
+    }
+  }, []);
+
+  // ── Restore session from JWT on mount ──
+  useEffect(() => {
+    const restoreSession = async () => {
+      const token = getToken();
+      if (!token) return;
+      try {
+        const user = await apiGetMe();
+        let profile = null;
+        try { profile = await apiGetProfile(); } catch { /* no profile yet */ }
+        setUserData(mapBackendUser(user, profile));
+        setLoggedIn(true);
+      } catch {
+        // Token expired or invalid — clear it
+        clearToken();
+      }
+    };
+    restoreSession();
+    loadReviews();
+  }, [mapBackendUser, loadReviews]);
 
   // ── Update document title & favicon ──
   useEffect(() => {
     document.title = "auracare.ai";
     const existingFavicon = document.querySelector("link[rel~='icon']");
     if (existingFavicon) {
-      existingFavicon.href = "/logo.jpeg";
+      existingFavicon.href = "/logo.png";
+      existingFavicon.setAttribute("sizes", "512x512");
     } else {
       const link = document.createElement("link");
       link.rel = "icon";
-      link.type = "image/jpeg";
-      link.href = "/logo.jpeg";
+      link.type = "image/png";
+      link.href = "/logo.png";
+      link.setAttribute("sizes", "512x512");
       document.head.appendChild(link);
     }
   }, []);
@@ -173,25 +225,105 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (loggedIn) saveSession(loggedIn, userData);
-  }, [loggedIn, userData]);
-
-  useEffect(() => {
     if (authBoxRef.current) authBoxRef.current.scrollTop = 0;
   }, [authScreen]);
 
-  const openSignIn = () => { setAuthScreen("login"); setAuthPage("open"); };
-  const closeAuth = () => { setAuthPage(null); };
-  const handleLoginSuccess = () => { setLoggedIn(true); closeAuth(); };
-  const handleSurveyFinish = () => { setLoggedIn(true); closeAuth(); };
+  const openSignIn = () => { setAuthError(""); setAuthScreen("login"); setAuthPage("open"); };
+  const closeAuth = () => { setAuthPage(null); setAuthError(""); };
+
+  // ── Real login handler ──
+  const handleLoginSubmit = async () => {
+    setAuthError("");
+    if (!userData.username || !pendingPassword) {
+      setAuthError("Please enter username and password.");
+      return;
+    }
+    setAuthLoading(true);
+    try {
+      const data = await apiLogin(userData.username, pendingPassword);
+      let profile = null;
+      try { profile = await apiGetProfile(); } catch { /* no profile yet */ }
+      setUserData(mapBackendUser(data.user, profile));
+      setLoggedIn(true);
+      setPendingPassword("");
+      closeAuth();
+    } catch (err) {
+      setAuthError(err.message || "Login failed. Check your credentials.");
+    }
+    setAuthLoading(false);
+  };
+
+  // ── Real register handler ──
+  const handleRegisterSubmit = async () => {
+    setAuthError("");
+    if (!userData.username || !userData.email || !pendingPassword) {
+      setAuthError("Please fill all fields.");
+      return;
+    }
+    if (pendingPassword.length < 6) {
+      setAuthError("Password must be at least 6 characters.");
+      return;
+    }
+    setAuthLoading(true);
+    try {
+      await apiRegister(userData.username, userData.email, pendingPassword);
+      // Auto-login after register
+      const loginData = await apiLogin(userData.email, pendingPassword);
+      setUserData(prev => ({ ...prev, username: loginData.user.name, email: loginData.user.email }));
+      setAuthScreen("survey");
+    } catch (err) {
+      setAuthError(err.message || "Registration failed.");
+    }
+    setAuthLoading(false);
+  };
+
+  // ── Survey finish → create profile on backend ──
+  const handleSurveyFinish = async () => {
+    setAuthLoading(true);
+    setAuthError("");
+    if (!userData.gender) {
+      setAuthError("Please select your gender.");
+      setAuthLoading(false);
+      return;
+    }
+    try {
+      const waterMap = { "Less than 1L": 0.5, "1–2L": 1.5, "3L+": 3.5 };
+      const sleepMap = { "4–5 Hours": 4.5, "6–7 Hours": 6.5, "8+ Hours": 8.5 };
+      const genderMap = { "Male": "male", "Female": "female", "Non-binary": "non-binary", "Other": "other", "Prefer not to say": "prefer_not_to_say" };
+      const profilePayload = {
+        gender: genderMap[userData.gender] || null,
+        skin_type: userData.skinType ? userData.skinType.toLowerCase() : null,
+        hair_type: userData.hairType ? userData.hairType.toLowerCase() : null,
+        skin_concerns: userData.skinConcerns,
+        hair_concerns: userData.hairConcerns,
+        water_intake_liters: waterMap[userData.waterIntake] || null,
+        sleep_hours: sleepMap[userData.sleep] || null,
+        goals: userData.goals || [],
+        profile_photo: userData.profilePhoto || null,
+      };
+      await apiCreateProfile(profilePayload);
+      setLoggedIn(true);
+      setPendingPassword("");
+      closeAuth();
+    } catch (err) {
+      // Profile might already exist — still log in
+      setLoggedIn(true);
+      setPendingPassword("");
+      closeAuth();
+    }
+    setAuthLoading(false);
+  };
 
   const handleLogout = () => {
     setLoggedIn(false);
     setUserData({ ...EMPTY_USER });
-    clearSession();
+    clearToken();
     setView("landing");
     clearView();
     setProfileOpen(false);
+    // Clear permission preferences so next user gets fresh prompts
+    localStorage.removeItem("auracare_location_status");
+    localStorage.removeItem("auracare_camera_status");
   };
 
   const handleNewReview = (review) => {
@@ -262,16 +394,14 @@ function App() {
         <div className="top-bar">
           <div className="brand-name-wrap">
             <img
-              src="/logo.jpeg"
+              src="/logo.png"
               alt="AuraCare"
               style={{
-                width: "30px",
-                height: "30px",
-                borderRadius: "50%",
-                objectFit: "cover",
-                marginRight: "9px",
+                width: "64px",
+                height: "64px",
+                objectFit: "contain",
                 verticalAlign: "middle",
-                boxShadow: "0 2px 8px rgba(61,53,50,0.15)",
+                mixBlendMode: "multiply",
                 flexShrink: 0,
               }}
             />
@@ -341,8 +471,8 @@ function App() {
             {loggedIn && (
               <button className="write-review-btn" onClick={() => setWriteReviewOpen(true)}>
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
-                  <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+                  <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                  <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
                 </svg>
                 Write a Review
               </button>
@@ -413,16 +543,14 @@ function App() {
             <div className="footer-left">
               <div className="footer-brand">
                 <img
-                  src="/logo.jpeg"
+                  src="/logo.png"
                   alt="AuraCare"
                   style={{
-                    width: "26px",
-                    height: "26px",
-                    borderRadius: "50%",
-                    objectFit: "cover",
-                    marginRight: "9px",
+                    width: "50px",
+                    height: "50px",
+                    objectFit: "contain",
                     verticalAlign: "middle",
-                    boxShadow: "0 2px 6px rgba(61,53,50,0.12)",
+                    mixBlendMode: "multiply",
                     flexShrink: 0,
                   }}
                 />
@@ -536,32 +664,33 @@ function App() {
               <div className="auth-form fade-in" key="login">
                 <div className="auth-brand-mark">
                   <img
-                    src="/logo.jpeg"
+                    src="/logo.png"
                     alt="AuraCare"
                     style={{
-                      width: "26px",
-                      height: "26px",
-                      borderRadius: "50%",
-                      objectFit: "cover",
-                      marginRight: "8px",
+                      width: "64px",
+                      height: "64px",
+                      objectFit: "contain",
                       verticalAlign: "middle",
-                      boxShadow: "0 2px 6px rgba(61,53,50,0.15)",
+                      mixBlendMode: "multiply",
                     }}
                   />
                   auracare
                 </div>
                 <h1>welcome back</h1>
+                {authError && <p style={{ color: "#9a4040", fontSize: "0.85rem", textAlign: "center", marginBottom: 10, fontStyle: "italic" }}>{authError}</p>}
                 <div className="input-group">
-                  <label>Email</label>
-                  <input type="email" placeholder="Enter your email" onChange={e => setUserData(prev => ({ ...prev, email: e.target.value }))} />
+                  <label>Username</label>
+                  <input type="text" placeholder="Enter your username" onChange={e => setUserData(prev => ({ ...prev, username: e.target.value }))} />
                 </div>
                 <div className="input-group">
                   <label>Password</label>
-                  <input type="password" placeholder="Enter your password" />
+                  <input type="password" placeholder="Enter your password" onChange={e => setPendingPassword(e.target.value)} />
                 </div>
-                <button className="login-btn" onClick={handleLoginSuccess}>Login</button>
+                <button className="login-btn" onClick={handleLoginSubmit} disabled={authLoading}>
+                  {authLoading ? "Signing in…" : "Login"}
+                </button>
                 <p className="switch-text">New to AuraCare?</p>
-                <button className="switch-btn" onClick={() => setAuthScreen("register")}>Register Now</button>
+                <button className="switch-btn" onClick={() => { setAuthError(""); setAuthScreen("register"); }}>Register Now</button>
               </div>
             )}
 
@@ -569,21 +698,20 @@ function App() {
               <div className="auth-form fade-in" key="register">
                 <div className="auth-brand-mark">
                   <img
-                    src="/logo.jpeg"
+                    src="/logo.png"
                     alt="AuraCare"
                     style={{
-                      width: "26px",
-                      height: "26px",
-                      borderRadius: "50%",
-                      objectFit: "cover",
-                      marginRight: "8px",
+                      width: "64px",
+                      height: "64px",
+                      objectFit: "contain",
                       verticalAlign: "middle",
-                      boxShadow: "0 2px 6px rgba(61,53,50,0.15)",
+                      mixBlendMode: "multiply",
                     }}
                   />
                   auracare
                 </div>
                 <h1>create account</h1>
+                {authError && <p style={{ color: "#9a4040", fontSize: "0.85rem", textAlign: "center", marginBottom: 10, fontStyle: "italic" }}>{authError}</p>}
                 <div className="input-group">
                   <label>Username</label>
                   <input type="text" placeholder="Enter username" onChange={e => setUserData(prev => ({ ...prev, username: e.target.value }))} />
@@ -594,11 +722,13 @@ function App() {
                 </div>
                 <div className="input-group">
                   <label>Password</label>
-                  <input type="password" placeholder="Create password" />
+                  <input type="password" placeholder="Create password" onChange={e => setPendingPassword(e.target.value)} />
                 </div>
-                <button className="login-btn" onClick={() => setAuthScreen("survey")}>Begin Analysis</button>
+                <button className="login-btn" onClick={handleRegisterSubmit} disabled={authLoading}>
+                  {authLoading ? "Creating account…" : "Begin Analysis"}
+                </button>
                 <p className="switch-text">Already have an account?</p>
-                <button className="switch-btn" onClick={() => setAuthScreen("login")}>Login</button>
+                <button className="switch-btn" onClick={() => { setAuthError(""); setAuthScreen("login"); }}>Login</button>
               </div>
             )}
 
@@ -626,8 +756,8 @@ function App() {
                     )}
                     <div className="survey-photo-overlay">
                       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="rgba(252,250,247,0.95)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
-                        <circle cx="12" cy="13" r="4"/>
+                        <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+                        <circle cx="12" cy="13" r="4" />
                       </svg>
                     </div>
                   </div>
@@ -644,6 +774,16 @@ function App() {
                     <p className="survey-photo-note">✦ Profile picture only — not used for skin or hair analysis</p>
                   </div>
                 </div>
+
+                {authError && <p style={{ color: "#9a4040", fontSize: "0.85rem", textAlign: "center", marginBottom: 10, fontStyle: "italic" }}>{authError}</p>}
+                <select value={userData.gender} onChange={e => setUserData(prev => ({ ...prev, gender: e.target.value }))}>
+                  <option value="">Gender</option>
+                  <option>Male</option>
+                  <option>Female</option>
+                  <option>Non-binary</option>
+                  <option>Other</option>
+                  <option>Prefer not to say</option>
+                </select>
 
                 <select value={userData.skinType} onChange={e => setUserData(prev => ({ ...prev, skinType: e.target.value }))}>
                   <option value="">Skin Type</option>
@@ -704,7 +844,9 @@ function App() {
                     ))}
                   </div>
                 </div>
-                <button className="finish-btn" onClick={handleSurveyFinish}>Finish Analysis</button>
+                <button className="finish-btn" onClick={handleSurveyFinish} disabled={authLoading}>
+                  {authLoading ? "Saving…" : "Finish Analysis"}
+                </button>
               </div>
             )}
           </div>
@@ -759,15 +901,20 @@ function App() {
         .brand-name-wrap {
           display: flex;
           align-items: center;
+          gap: 6px;
         }
         .footer-brand {
           display: flex;
           align-items: center;
           margin-bottom: 16px;
+          gap: 4px;
         }
         .auth-brand-mark {
           display: flex;
           align-items: center;
+          justify-content: center;
+          margin-bottom: 16px;
+          gap: 6px;
         }
 
         /* ── Hero ── */

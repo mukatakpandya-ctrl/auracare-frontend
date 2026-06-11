@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import CameraCapture from "./CameraCapture";
+import { apiStreamChat } from "../api";
 
 export default function AuraAssistant({ chatOpen, setChatOpen, userData }) {
   const [chatMessages, setChatMessages] = useState([]);
@@ -9,6 +10,9 @@ export default function AuraAssistant({ chatOpen, setChatOpen, userData }) {
   const [cameraOpen, setCameraOpen] = useState(false);
   const [pendingImages, setPendingImages] = useState([]);
   const [imageError, setImageError] = useState(null);
+  const [sessionId, setSessionId] = useState(null);
+  const [isThinking, setIsThinking] = useState(false);
+  const [isStreaming, setIsStreaming] = useState(false);
   const chatBodyRef = useRef(null);
   const inputRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -30,7 +34,7 @@ export default function AuraAssistant({ chatOpen, setChatOpen, userData }) {
     if (chatBodyRef.current) {
       chatBodyRef.current.scrollTop = chatBodyRef.current.scrollHeight;
     }
-  }, [chatMessages, chatLoading]);
+  }, [chatMessages, chatLoading, isThinking]);
 
   useEffect(() => {
     if (chatOpen && inputRef.current) {
@@ -86,57 +90,105 @@ export default function AuraAssistant({ chatOpen, setChatOpen, userData }) {
   };
 
   const handleChatSend = async () => {
-    if ((!chatInput.trim() && !pendingImages.length) || chatLoading) return;
+    if ((!chatInput.trim() && !pendingImages.length) || chatLoading || isThinking || isStreaming) return;
     const userMsg = chatInput.trim();
     const imagesToSend = [...pendingImages];
 
     setChatInput("");
     setPendingImages([]);
 
-    setChatMessages(prev => [...prev, {
+    // Build display message with images
+    const displayMsg = {
       type: "user",
       text: userMsg,
       images: imagesToSend.map(img => img.preview)
-    }]);
+    };
+    setChatMessages(prev => [...prev, displayMsg]);
     setChatLoading(true);
+    setIsThinking(false);
+    setIsStreaming(false);
+
+    // Build the text message — include image context note if images are attached
+    let messageText = userMsg;
+    if (imagesToSend.length > 0 && !userMsg) {
+      messageText = "Please analyse these images and give me personalised skincare, haircare, or wellness advice based on what you see.";
+    } else if (imagesToSend.length > 0 && userMsg) {
+      messageText = `[User attached ${imagesToSend.length} photo(s)] ${userMsg}`;
+    }
 
     try {
-      const userContent = [];
-      if (imagesToSend.length > 0) {
-        imagesToSend.forEach(img => {
-          userContent.push({
-            type: "image",
-            source: {
-              type: "base64",
-              media_type: img.mediaType,
-              data: img.base64
+      // Add a placeholder bot message that will be updated in real-time
+      const botMsgIndex = { current: -1 };
+
+      await apiStreamChat(messageText, sessionId, imagesToSend, {
+        onMeta: (meta) => {
+          if (meta.session_id) setSessionId(meta.session_id);
+        },
+        onThinking: (_token) => {
+          setIsThinking(true);
+          setChatLoading(false); // Stop the generic loading dots
+        },
+        onContent: (token) => {
+          setIsThinking(false);
+          setIsStreaming(true);
+          setChatLoading(false);
+
+          setChatMessages(prev => {
+            // Find or create the streaming bot message
+            const lastIdx = prev.length - 1;
+            if (lastIdx >= 0 && prev[lastIdx].type === "bot" && prev[lastIdx].streaming) {
+              // Append token to existing streaming message
+              const updated = [...prev];
+              updated[lastIdx] = { ...updated[lastIdx], text: updated[lastIdx].text + token };
+              return updated;
+            } else {
+              // Create new streaming bot message
+              return [...prev, { type: "bot", text: token, streaming: true }];
             }
           });
-        });
-      }
-      if (userMsg) {
-        userContent.push({ type: "text", text: userMsg });
-      } else if (imagesToSend.length > 0) {
-        userContent.push({ type: "text", text: "Please analyse these images and give me personalised skincare, haircare, or wellness advice based on what you see." });
-      }
-
-      const response = await fetch("https://api.anthropic.com/v1/messages", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: "claude-sonnet-4-20250514",
-          max_tokens: 1000,
-          system: `You are AuraAssistant , a warm and knowledgeable wellness assistant specialising in skincare, haircare, and holistic self-care. The user's name is ${userData?.username || "there"}. Their skin type is ${userData?.skinType || "not specified"}. Their hair type is ${userData?.hairType || "not specified"}. Skin concerns: ${userData?.skinConcerns?.join(", ") || "none"}. Hair concerns: ${userData?.hairConcerns?.join(", ") || "none"}. If the user sends a photo, analyse it thoughtfully — for skin photos comment on visible concerns, texture, tone; for hair photos comment on condition, texture, potential issues; be warm, constructive and never harsh. Respond warmly and concisely. Max 4 sentences unless a list is genuinely useful. No markdown formatting — plain text only.`,
-          messages: [{ role: "user", content: userContent }]
-        })
+        },
+        onDone: () => {
+          setIsThinking(false);
+          setIsStreaming(false);
+          setChatLoading(false);
+          // Mark the message as no longer streaming
+          setChatMessages(prev => {
+            const updated = [...prev];
+            const lastIdx = updated.length - 1;
+            if (lastIdx >= 0 && updated[lastIdx].streaming) {
+              updated[lastIdx] = { ...updated[lastIdx], streaming: false };
+            }
+            return updated;
+          });
+        },
+        onError: (msg) => {
+          setIsThinking(false);
+          setIsStreaming(false);
+          setChatLoading(false);
+          setChatMessages(prev => [...prev, { type: "bot", text: msg || "Having trouble connecting right now. Please try again." }]);
+        },
       });
-      const data = await response.json();
-      const reply = data.content?.[0]?.text || "I'm here to support your wellness journey.";
-      setChatMessages(prev => [...prev, { type: "bot", text: reply }]);
+
+      // If stream ended without any content tokens, ensure loading stops
+      setChatLoading(false);
+      setIsThinking(false);
+      setIsStreaming(false);
+
+      // If no bot message was added (edge case), add a fallback
+      setChatMessages(prev => {
+        const lastMsg = prev[prev.length - 1];
+        if (lastMsg && lastMsg.type === "user") {
+          return [...prev, { type: "bot", text: "I'm here to support your wellness journey." }];
+        }
+        return prev;
+      });
+
     } catch {
       setChatMessages(prev => [...prev, { type: "bot", text: "Having trouble connecting right now. Please try again." }]);
+      setChatLoading(false);
+      setIsThinking(false);
+      setIsStreaming(false);
     }
-    setChatLoading(false);
   };
 
   const suggestions = ["My morning skincare routine", "Help with hair fall", "Stress relief rituals"];
@@ -177,24 +229,106 @@ export default function AuraAssistant({ chatOpen, setChatOpen, userData }) {
           from { opacity:0; transform:scale(0.9) translateY(4px); }
           to   { opacity:1; transform:scale(1) translateY(0); }
         }
+        @keyframes ac-think-pulse {
+          0%, 100% { opacity: 0.6; }
+          50%      { opacity: 1; }
+        }
+        @keyframes ac-think-dot {
+          0%, 80%, 100% { transform: scale(0); opacity: 0.4; }
+          40%           { transform: scale(1); opacity: 1; }
+        }
+        @keyframes ac-cursor-blink {
+          0%, 100% { opacity: 1; }
+          50%      { opacity: 0; }
+        }
+
+        .ac-thinking-indicator {
+          align-self: flex-start;
+          max-width: 76%;
+          background: var(--paper-dark, #f5f0ec);
+          border: 1px solid var(--border, #e8e3df);
+          padding: 12px 18px;
+          border-radius: 20px 20px 20px 4px;
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          animation: ac-msg-bot 0.35s cubic-bezier(0.16,1,0.3,1) both;
+          font-family: 'Playfair Display', serif;
+        }
+        .ac-think-label {
+          font-size: 0.78rem;
+          color: var(--muted, #a39b95);
+          font-style: italic;
+          letter-spacing: 0.3px;
+          animation: ac-think-pulse 2s ease-in-out infinite;
+        }
+        .ac-think-dots {
+          display: flex;
+          gap: 4px;
+          align-items: center;
+        }
+        .ac-think-dots span {
+          width: 5px;
+          height: 5px;
+          border-radius: 50%;
+          background: var(--muted, #a39b95);
+          animation: ac-think-dot 1.4s ease-in-out infinite;
+        }
+        .ac-think-dots span:nth-child(2) { animation-delay: 0.16s; }
+        .ac-think-dots span:nth-child(3) { animation-delay: 0.32s; }
+
+        .ac-streaming-cursor {
+          display: inline-block;
+          width: 2px;
+          height: 1em;
+          background: var(--espresso, #3d3532);
+          margin-left: 2px;
+          vertical-align: text-bottom;
+          animation: ac-cursor-blink 0.8s step-end infinite;
+        }
 
         .ac-trigger {
           position: fixed;
           bottom: 32px; right: 32px;
-          width: 52px; height: 52px;
+          width: 72px; height: 72px;
           border-radius: 50%;
-          background: var(--espresso, #3d3532);
-          border: none; color: white;
+          background: var(--paper, #fcfaf7);
+          border: 1px solid var(--border, #eae0d8);
           cursor: pointer;
           display: flex; align-items: center; justify-content: center;
           z-index: 900;
           transition: 0.3s cubic-bezier(0.4,0,0.2,1);
           animation: ac-pulse 4s ease-in-out infinite 2s;
+          padding: 10px;
         }
         .ac-trigger:hover {
           transform: scale(1.1);
-          background: var(--espresso-light, #4b3d36);
+          background: var(--paper-dark, #f5f0ec);
         }
+        /* ── Assistant Ripple ───────────── */
+        .ac-trigger-wrap {
+          position: fixed;
+          bottom: 28px;
+          right: 28px;
+          z-index: 900;
+          display: flex;
+          align-items: center;
+        }
+
+        /* Radar ripple rings */
+        .ac-ripple {
+          position: absolute;
+          inset: 0;
+          border-radius: 50%;
+          border: 1.5px solid rgba(180,145,110,0.5);
+          animation: ac-sonar 10s ease-out infinite;
+        }
+        .ac-ripple:nth-child(2) { animation-delay: 5s; }
+        @keyframes ac-sonar {
+          0%   { transform: scale(1);   opacity: 0.6; }
+          100% { transform: scale(2.4); opacity: 0; }
+        }
+
         .ac-trigger.hide {
           opacity: 0; transform: scale(0.6);
           pointer-events: none;
@@ -496,7 +630,7 @@ export default function AuraAssistant({ chatOpen, setChatOpen, userData }) {
 
         @media (max-width: 600px) {
           .ac-overlay { padding: 0 12px 20px; }
-          .ac-trigger { right: 20px; bottom: 22px; }
+          .ac-trigger-wrap { right: 16px; bottom: 18px; }
           .ac-bot-msg, .ac-user-msg { max-width: 88%; font-size: 0.85rem; }
           .ac-msg-photo { width: 130px; height: 130px; }
         }
@@ -519,16 +653,30 @@ export default function AuraAssistant({ chatOpen, setChatOpen, userData }) {
         onChange={handleImageSelect}
       />
 
-      <button
-        className={`ac-trigger${chatOpen ? " hide" : ""}`}
-        onClick={() => setChatOpen(true)}
-        title="Open AuraCare Assistant"
-      >
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-          <path d="M12 4C9 6.5 6 10 6 13.5C6 17 8.5 19.5 12 19.5C15.5 19.5 18 17 18 13.5C18 10 15 6.5 12 4Z" fill="white" fillOpacity="0.25" stroke="white" strokeWidth="1.2"/>
-          <circle cx="12" cy="13" r="2.2" fill="white" fillOpacity="0.9"/>
-        </svg>
-      </button>
+      {!chatOpen && (
+        <div className="ac-trigger-wrap">
+          <button
+            className="ac-trigger"
+            onClick={() => setChatOpen(true)}
+            title="Open AuraCare Assistant"
+            style={{ position: "relative" }}
+          >
+            <span className="ac-ripple" />
+            <img
+              src="/logo.png"
+              alt="AuraCare"
+              style={{
+                width: "100%",
+                height: "100%",
+                objectFit: "contain",
+                mixBlendMode: "multiply",
+                position: "relative",
+                zIndex: 1,
+              }}
+            />
+          </button>
+        </div>
+      )}
 
       {chatOpen && (
         <div className="ac-overlay" onClick={() => setChatOpen(false)}>
@@ -562,12 +710,21 @@ export default function AuraAssistant({ chatOpen, setChatOpen, userData }) {
                 return (
                   <div key={i} className={msg.type === "bot" ? "ac-bot-msg" : "ac-user-msg"}>
                     {msg.text}
+                    {msg.type === "bot" && msg.streaming && <span className="ac-streaming-cursor" />}
                   </div>
                 );
               })}
-              {chatLoading && (
+              {chatLoading && !isThinking && (
                 <div className="ac-typing">
                   <span /><span /><span />
+                </div>
+              )}
+              {isThinking && (
+                <div className="ac-thinking-indicator">
+                  <span className="ac-think-label">Thinking</span>
+                  <div className="ac-think-dots">
+                    <span /><span /><span />
+                  </div>
                 </div>
               )}
             </div>
@@ -658,7 +815,7 @@ export default function AuraAssistant({ chatOpen, setChatOpen, userData }) {
               <button
                 className="ac-send"
                 onClick={handleChatSend}
-                disabled={chatLoading || (!chatInput.trim() && !pendingImages.length)}
+                disabled={chatLoading || isThinking || isStreaming || (!chatInput.trim() && !pendingImages.length)}
               >
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                   <line x1="12" y1="19" x2="12" y2="5"/>

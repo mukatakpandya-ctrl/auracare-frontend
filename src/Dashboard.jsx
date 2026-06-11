@@ -1,23 +1,10 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import SkincareSpace from "./components/SkincareSpace";
 import HaircareSpace from "./components/HaircareSpace";
 import SelfcareSpace from "./components/SelfcareSpace";
 import ProfilePage from "./components/ProfilePage";
 import AuraAssistant from "./components/AuraAssistant";
-
-// ── Insights pool ──────────────────────────────────────────────────────────
-const INSIGHTS = [
-  "True wellness is quiet harmony.",
-  "Nourish the skin you're in, not the skin you wish for.",
-  "Rest is not laziness — it is the deepest act of self-care.",
-  "Consistency, not perfection, is the root of radiance.",
-  "What you put on your body matters as much as what you put in it.",
-  "A calm mind is the foundation of glowing skin.",
-  "Hydration is the simplest luxury you can give yourself.",
-  "Beauty begins the moment you decide to be yourself.",
-  "Slow mornings are a form of self-respect.",
-  "Your skin keeps a diary. Let it write good stories.",
-];
+import { apiGetWeather, apiGetHabitSummary, apiGetDailyInsight } from "./api";
 
 const avatarColors = [
   "#c9a97a", "#a0856c", "#8c7b6e", "#b8a99a",
@@ -80,41 +67,140 @@ function getPrioritizedDisciplines(userData, isLoggedIn) {
   return [winner, ...others];
 }
 
-// Streak config
-const STREAK_FILLED = 5;
-const STREAK_TOTAL  = 7;
-
 function Dashboard({ userData, setUserData, reviews, onNewReview, onLogout, avatarColor, onBackToHome }) {
   const [activeTab, setActiveTab] = useState("");
   const [chatOpen, setChatOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [showLocationPopup, setShowLocationPopup] = useState(false);
 
-  const [insight] = useState(
-    () => INSIGHTS[Math.floor(Math.random() * INSIGHTS.length)]
-  );
+  // Live data from backend
+  const [weather, setWeather] = useState(null);
+  const [habitSummary, setHabitSummary] = useState(null);
+
+  const [insight, setInsight] = useState("True wellness is quiet harmony.");
+
+  useEffect(() => {
+    let mounted = true;
+    apiGetDailyInsight()
+      .then(data => {
+        if (mounted && data && data.insight) {
+          setInsight(data.insight);
+        }
+      })
+      .catch(err => console.error("Failed to load insight:", err));
+    return () => { mounted = false; };
+  }, []);
 
   const disciplines = useMemo(
     () => getPrioritizedDisciplines(userData, true),
     [userData]
   );
 
+  const fetchWeatherWithCity = async () => {
+    try {
+      const w = await apiGetWeather();
+      setWeather(w);
+    } catch { /* use defaults */ }
+  };
+
+  const fetchWeatherWithLocation = () => {
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          const w = await apiGetWeather(null, pos.coords.latitude, pos.coords.longitude);
+          setWeather(w);
+        } catch { fetchWeatherWithCity(); }
+      },
+      () => fetchWeatherWithCity()
+    );
+  };
+
+  // Fetch weather + habits on mount
+  useEffect(() => {
+    const fetchDashboardData = async () => {
+      // Check if user already made a choice in our custom popup
+      const appStatus = localStorage.getItem("auracare_location_status");
+
+      if (appStatus === "denied") {
+        // User declined in our popup — use city-based weather
+        fetchWeatherWithCity();
+      } else if (appStatus === "granted") {
+        // User previously accepted — go straight to geolocation (browser remembers its own permission)
+        fetchWeatherWithLocation();
+      } else {
+        // No choice recorded yet — check browser permission state
+        try {
+          const perm = await navigator.permissions.query({ name: 'geolocation' });
+          if (perm.state === 'granted') {
+            // Browser already granted — skip our popup, fetch directly
+            localStorage.setItem("auracare_location_status", "granted");
+            fetchWeatherWithLocation();
+          } else if (perm.state === 'denied') {
+            // Browser denied — skip our popup, use city
+            localStorage.setItem("auracare_location_status", "denied");
+            fetchWeatherWithCity();
+          } else {
+            // Browser is in 'prompt' state — show our custom popup first
+            setShowLocationPopup(true);
+          }
+        } catch (e) {
+          // Permissions API not supported — show our custom popup
+          setShowLocationPopup(true);
+        }
+      }
+
+      try {
+        const h = await apiGetHabitSummary();
+        setHabitSummary(h);
+      } catch { /* use defaults */ }
+    };
+    fetchDashboardData();
+  }, []);
+
+  // Refresh habits when a space is closed
+  useEffect(() => {
+    if (!activeTab) {
+      const refreshHabits = async () => {
+        try {
+          const h = await apiGetHabitSummary();
+          setHabitSummary(h);
+        } catch { /* use defaults */ }
+      };
+      refreshHabits();
+    }
+  }, [activeTab]);
+
   const currentHour = new Date().getHours();
   let greeting = "Good evening";
   if (currentHour < 12) greeting = "Good morning";
   else if (currentHour < 18) greeting = "Good afternoon";
+
+  // Derived display values
+  const uvIndex = weather?.uv_index != null ? Math.round(weather.uv_index) : null;
+  const tempC = weather?.temp_c != null ? Math.round(weather.temp_c) : null;
+  const cityName = weather?.city || userData?.locationCity || "your city";
+  const streakDays = habitSummary?.current_streak ?? 0;
+  const streakTotal = Math.max(streakDays, 7);
 
   return (
     <div className="dashboard-root">
       <div className="app-container">
         {/* ── Top Bar ───────────────── */}
         <div className="top-bar">
-          <div className="brand-name-wrap">
-            <span
-              className="nav-italiana-logo"
-              onClick={onBackToHome}
-              title="Back to Home"
-              style={{ cursor: "pointer" }}
-            >
+          <div className="brand-name-wrap" onClick={onBackToHome} style={{ cursor: "pointer" }}>
+            <img
+              src="/logo.png"
+              alt="AuraCare"
+              style={{
+                width: "64px",
+                height: "64px",
+                objectFit: "contain",
+                verticalAlign: "middle",
+                mixBlendMode: "multiply",
+                flexShrink: 0,
+              }}
+            />
+            <span className="nav-italiana-logo">
               auracare
             </span>
           </div>
@@ -178,23 +264,32 @@ function Dashboard({ userData, setUserData, reviews, onNewReview, onLogout, avat
         <div className="stats-grid">
           <div className="card card-animate" style={{ animationDelay: "0.1s" }}>
             <h4>Atmospheric</h4>
-            <h3>UV Index: 4</h3>
-            <h3 style={{ fontSize: '1.2rem', marginTop: '6px' }}>24°C · Mumbai, IN</h3>
-            <span className="card-hint">Moderate · Reapply SPF every 3h</span>
+            <h3>{uvIndex != null ? `UV Index: ${uvIndex}` : "Loading…"}</h3>
+            <h3 style={{ fontSize: '1.2rem', marginTop: '6px' }}>
+              {tempC != null ? `${tempC}°C · ${cityName}` : "Fetching weather…"}
+            </h3>
+            <span className="card-hint">
+              {uvIndex != null
+                ? uvIndex <= 2 ? "Low · Enjoy the outdoors" : uvIndex <= 5 ? "Moderate · Reapply SPF every 3h" : "High · Stay shaded, SPF essential"
+                : "Weather data loading…"}
+            </span>
           </div>
 
           <div className="card card-animate" style={{ animationDelay: "0.2s" }}>
             <h4>Consistency</h4>
-            <h3>{STREAK_FILLED} Days</h3>
+            <h3>{streakDays} Day{streakDays !== 1 ? "s" : ""}</h3>
             <div className="streak-dots">
-              {Array.from({ length: STREAK_TOTAL }).map((_, i) => (
-                <div key={i} className={`dot${i < STREAK_FILLED ? " filled" : ""}`} />
+              {Array.from({ length: streakTotal }).map((_, i) => (
+                <div key={i} className={`dot${i < streakDays ? " filled" : ""}`} />
               ))}
             </div>
+            <p style={{ marginTop: '12px', fontSize: '0.75rem', color: '#a39b95', fontStyle: 'italic', fontFamily: "'Playfair Display', serif", lineHeight: 1.4 }}>
+              Check-in via the Wellness section to maintain your streak.
+            </p>
           </div>
 
           <div className="card quote-card card-animate" style={{ animationDelay: "0.3s" }}>
-            <h4>Insight</h4>
+            <h4>Daily Insight</h4>
             <h3>"{insight}"</h3>
           </div>
         </div>
@@ -239,6 +334,18 @@ function Dashboard({ userData, setUserData, reviews, onNewReview, onLogout, avat
         <footer className="footer">
           <div className="footer-left">
             <div className="footer-brand">
+              <img
+                src="/logo.png"
+                alt="AuraCare"
+                style={{
+                  width: "50px",
+                  height: "50px",
+                  objectFit: "contain",
+                  verticalAlign: "middle",
+                  mixBlendMode: "multiply",
+                  flexShrink: 0,
+                }}
+              />
               <span className="footer-italiana-logo">auracare</span>
             </div>
             <p>Personalized wellness ecosystem designed for mindful living.</p>
@@ -264,8 +371,8 @@ function Dashboard({ userData, setUserData, reviews, onNewReview, onLogout, avat
         <div className="popup-overlay" onClick={() => setActiveTab("")}>
           <div className="popup-content" onClick={e => e.stopPropagation()}>
             <button className="popup-close" onClick={() => setActiveTab("")}>✕</button>
-            {activeTab === "skincare" && <SkincareSpace userData={userData} />}
-            {activeTab === "haircare" && <HaircareSpace userData={userData} />}
+            {activeTab === "skincare" && <SkincareSpace userData={userData} setUserData={setUserData} />}
+            {activeTab === "haircare" && <HaircareSpace userData={userData} setUserData={setUserData} />}
             {activeTab === "wellness" && <SelfcareSpace userData={userData} />}
           </div>
         </div>
@@ -281,6 +388,80 @@ function Dashboard({ userData, setUserData, reviews, onNewReview, onLogout, avat
           }}
           onLogout={onLogout}
         />
+      )}
+
+      {showLocationPopup && (
+        <div className="popup-overlay" style={{ zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(30,22,19,0.4)', backdropFilter: 'blur(8px)' }}>
+          <div className="popup-content" style={{ 
+            maxWidth: '420px', 
+            textAlign: 'center', 
+            padding: '48px 40px', 
+            background: '#fcfaf7', 
+            borderRadius: '24px', 
+            boxShadow: '0 20px 60px rgba(61,53,50,0.15)',
+            border: '1px solid #e8e3df'
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px', marginBottom: '24px' }}>
+              <img
+                src="/logo.png"
+                alt="AuraCare"
+                style={{
+                  width: "52px",
+                  height: "52px",
+                  objectFit: "contain",
+                  mixBlendMode: "multiply",
+                  display: "block"
+                }}
+              />
+              <span className="nav-italiana-logo" style={{ fontSize: '2.8rem', cursor: 'default', lineHeight: 1 }}>
+                auracare
+              </span>
+            </div>
+            <h2 style={{ fontFamily: "'Playfair Display', serif", fontSize: '1.6rem', color: '#3d3532', marginBottom: '12px', fontWeight: 400, letterSpacing: '0.5px' }}>
+              Precision Wellness
+            </h2>
+            <p style={{ color: '#726861', fontSize: '0.95rem', lineHeight: 1.6, marginBottom: '40px', fontWeight: 300, fontFamily: "'Playfair Display', serif" }}>
+              AuraCare uses your location for hyper-personalized environmental insights—including real-time UV index and atmospheric data. Your browser will ask you to confirm.
+            </p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <button 
+                onClick={() => {
+                  localStorage.setItem("auracare_location_status", "granted");
+                  setShowLocationPopup(false);
+                  fetchWeatherWithLocation();
+                }}
+                style={{ 
+                  background: '#3d3532', color: '#fcfaf7', border: 'none', 
+                  padding: '14px 28px', fontSize: '1rem', borderRadius: '40px', 
+                  cursor: 'pointer', fontFamily: "'Playfair Display', serif", letterSpacing: '0.5px',
+                  transition: 'background 0.3s ease'
+                }}
+                onMouseOver={(e) => e.currentTarget.style.background = '#4b3d36'}
+                onMouseOut={(e) => e.currentTarget.style.background = '#3d3532'}
+              >
+                Enable Location Access
+              </button>
+              <button 
+                onClick={() => {
+                  localStorage.setItem("auracare_location_status", "denied");
+                  setShowLocationPopup(false);
+                  fetchWeatherWithCity();
+                }}
+                style={{ 
+                  background: 'transparent', color: '#726861', border: '1px solid transparent', 
+                  padding: '14px 28px', fontSize: '0.9rem', borderRadius: '40px', 
+                  cursor: 'pointer', fontFamily: "'Playfair Display', serif", letterSpacing: '0.5px',
+                  textDecoration: 'underline', textUnderlineOffset: '4px',
+                  transition: 'color 0.3s ease'
+                }}
+                onMouseOver={(e) => e.currentTarget.style.color = '#3d3532'}
+                onMouseOut={(e) => e.currentTarget.style.color = '#726861'}
+              >
+                Not Now
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       <AuraAssistant
