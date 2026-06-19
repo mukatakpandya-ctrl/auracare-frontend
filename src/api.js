@@ -326,6 +326,72 @@ export async function apiAnalyzeHair(file) {
   }, true); // We might need to handle FormData correctly in apiFetch
 }
 
+export async function apiStreamAnalyzeHair(file, callbacks = {}) {
+  const token = getToken();
+  const headers = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+
+  const formData = new FormData();
+  formData.append("file", file);
+
+  const res = await fetch(`${API_BASE}/api/spaces/haircare/analyze`, {
+    method: "POST",
+    headers,
+    body: formData,
+  });
+
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    const msg = data?.detail || `Analysis request failed (${res.status})`;
+    if (callbacks.onError) callbacks.onError(msg);
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop();
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || !trimmed.startsWith("data: ")) continue;
+      const jsonStr = trimmed.slice(6);
+
+      try {
+        const event = JSON.parse(jsonStr);
+        if (event.type === "thinking") {
+          if (callbacks.onThinking) callbacks.onThinking(event.token);
+        } else if (event.type === "content") {
+          if (callbacks.onContent) callbacks.onContent(event.token);
+        } else if (event.type === "error") {
+          if (callbacks.onError) callbacks.onError(event.token);
+        } else if (event.type === "done") {
+          if (callbacks.onDone) callbacks.onDone();
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  if (buffer.trim().startsWith("data: ")) {
+    try {
+      const event = JSON.parse(buffer.trim().slice(6));
+      if (event.type === "content" && callbacks.onContent) callbacks.onContent(event.token);
+      if (event.type === "done" && callbacks.onDone) callbacks.onDone();
+    } catch {
+      // ignore
+    }
+  }
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 // ANALYSIS
 // ═══════════════════════════════════════════════════════════════════════
@@ -337,6 +403,72 @@ export async function apiAnalyzeSkinImage(file) {
     method: "POST",
     body: formData,
   });
+}
+
+export async function apiStreamAnalyzeSkin(file, callbacks = {}) {
+  const token = getToken();
+  const headers = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+
+  const formData = new FormData();
+  formData.append("file", file);
+
+  const res = await fetch(`${API_BASE}/api/analysis/skin-image`, {
+    method: "POST",
+    headers,
+    body: formData,
+  });
+
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    const msg = data?.detail || `Analysis request failed (${res.status})`;
+    if (callbacks.onError) callbacks.onError(msg);
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop();
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || !trimmed.startsWith("data: ")) continue;
+      const jsonStr = trimmed.slice(6);
+
+      try {
+        const event = JSON.parse(jsonStr);
+        if (event.type === "thinking") {
+          if (callbacks.onThinking) callbacks.onThinking(event.token);
+        } else if (event.type === "content") {
+          if (callbacks.onContent) callbacks.onContent(event.token);
+        } else if (event.type === "error") {
+          if (callbacks.onError) callbacks.onError(event.token);
+        } else if (event.type === "done") {
+          if (callbacks.onDone) callbacks.onDone();
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  if (buffer.trim().startsWith("data: ")) {
+    try {
+      const event = JSON.parse(buffer.trim().slice(6));
+      if (event.type === "content" && callbacks.onContent) callbacks.onContent(event.token);
+      if (event.type === "done" && callbacks.onDone) callbacks.onDone();
+    } catch {
+      // ignore
+    }
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════

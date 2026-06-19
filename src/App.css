@@ -168,7 +168,7 @@ body {
 
 /* Nav bar */
 .nav-italiana-logo {
-  font-family: var(--italiana);
+  font-family: var(--romana);
   font-size: 3.6rem;
   font-weight: 400;
   color: var(--espresso);
