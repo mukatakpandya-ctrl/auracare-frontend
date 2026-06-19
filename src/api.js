@@ -3,7 +3,7 @@
  * Handles JWT storage, auth headers, and error normalisation.
  */
 
-const API_BASE = process.env.REACT_APP_API_URL || "https://auracare-backend-th5s.onrender.com";
+const API_BASE = "https://auracare-backend-th5s.onrender.com";
 
 // ── Token helpers ──────────────────────────────────────────────────────
 const TOKEN_KEY = "auracare_token";
